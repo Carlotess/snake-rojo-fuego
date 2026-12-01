@@ -38,23 +38,36 @@ Captura real del menú en una terminal de 100×32:
 
 | Qué | Detalle |
 |---|---|
-| Python 3 con `curses` | Probado con Python 3.14 en Fedora. |
+| Python 3 con `curses` | Probado con Python 3.14 en Fedora y Windows. En Windows requiere [`windows-curses`](https://pypi.org/project/windows-curses/). |
 | Terminal | Recomendado 82×27 o más, con color y UTF-8. |
-| Reproductor de audio (opcional) | El primero que encuentre entre `aplay`, `paplay`, `pw-play`, `ffplay` y `afplay`. Sin ninguno, el juego funciona en silencio. |
+| Reproductor de audio (opcional) | En Linux/macOS, el primero que encuentre entre `aplay`, `paplay`, `pw-play`, `ffplay` y `afplay`. En Windows usa `winsound` (integrado en Python). Sin ninguno, el juego funciona en silencio. |
 
 Sistemas:
 
-- **Linux:** es donde se probó.
+- **Linux:** compatible con `curses` estándar y reproductores de consola.
 - **macOS:** debería funcionar con `afplay`; no se probó.
-- **Windows:** no funciona tal cual, porque Python para Windows no trae `curses`. No se probó.
+- **Windows:** compatible instalando `windows-curses` (`requirements.txt`) y audio nativo con `winsound`.
 
 ## Cómo jugar
+
+En Linux / macOS:
 
 ```bash
 git clone https://github.com/Carlotess/snake-rojo-fuego.git
 cd snake-rojo-fuego
 python3 snake-v6.py
 ```
+
+En Windows:
+
+```powershell
+git clone https://github.com/Carlotess/snake-rojo-fuego.git
+cd snake-rojo-fuego
+pip install -r requirements.txt
+python snake-v6.py
+```
+
+También puedes abrirlo directamente con `jugar.bat` (si existe `.venv`, lo utiliza automáticamente).
 
 Come las `●` para crecer. Cada una vale 10 puntos. La partida termina si la serpiente (`@` es la cabeza) choca consigo misma o con un borde sólido.
 
