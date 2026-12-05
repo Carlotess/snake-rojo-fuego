@@ -11,17 +11,24 @@ Dirección Gráfica: Poldo @leop_palma09
 Licencia MIT (ver LICENSE).
 """
 
-import curses
 import math
 import os
 import random
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import wave
+
+try:
+    import curses
+except ImportError as exc:
+    raise SystemExit(
+        "Falta el módulo 'curses'. En Windows instálalo con: pip install windows-curses"
+    ) from exc
 
 
 # ==============================================================================
@@ -112,6 +119,7 @@ class MotorAudio8Bit:
         self.reproductor = self._detectar_reproductor()
         self.archivos = {}
         self.proc_musica = None
+        self.procs_sfx = []
         self.hilo_musica = None
         self.pista_actual = None
         self.detener_hilo = threading.Event()
@@ -121,11 +129,26 @@ class MotorAudio8Bit:
             self._pregenerar_pistas()
 
     def _detectar_reproductor(self):
+        if sys.platform == "win32":
+            try:
+                import winsound  # noqa: F401
+                return "winsound"
+            except ImportError:
+                pass
         for cmd in ("aplay", "paplay", "pw-play", "ffplay", "afplay"):
             ruta = shutil.which(cmd)
             if ruta:
                 return cmd
         return None
+
+    def _popen_kwargs(self):
+        kwargs = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        return kwargs
 
     def _pregenerar_pistas(self):
         pistas = {
@@ -142,6 +165,13 @@ class MotorAudio8Bit:
             self.archivos[nombre] = ruta
 
     def _comando_play(self, ruta):
+        if self.reproductor == "winsound":
+            return [
+                sys.executable,
+                "-c",
+                "import sys, winsound; winsound.PlaySound(sys.argv[1], winsound.SND_FILENAME)",
+                ruta,
+            ]
         if self.reproductor == "aplay":
             return ["aplay", "-q", ruta]
         if self.reproductor == "paplay":
@@ -154,17 +184,28 @@ class MotorAudio8Bit:
             return ["afplay", ruta]
         return None
 
+    def _terminar_proceso(self, proc):
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=1)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=1)
+            except Exception:
+                pass
+
     def reproducir_sfx(self, nombre):
         if not self.activo or not self.reproductor or nombre not in self.archivos:
             return
         cmd = self._comando_play(self.archivos[nombre])
         if cmd:
             try:
-                subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                self.procs_sfx = [p for p in self.procs_sfx if p.poll() is None]
+                self.procs_sfx.append(subprocess.Popen(cmd, **self._popen_kwargs()))
             except Exception:
                 pass
 
@@ -178,27 +219,29 @@ class MotorAudio8Bit:
         if not self.activo:
             return
 
-        self.detener_hilo.clear()
+        stop_event = threading.Event()
+        self.detener_hilo = stop_event
         ruta = self.archivos[nombre]
 
         def bucle():
-            while not self.detener_hilo.is_set() and self.activo:
+            while not stop_event.is_set() and self.activo:
                 cmd = self._comando_play(ruta)
                 if not cmd:
                     break
+                proc = None
                 try:
                     with self.lock:
-                        self.proc_musica = subprocess.Popen(
-                            cmd,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                        )
-                    while self.proc_musica.poll() is None:
-                        if self.detener_hilo.is_set() or not self.activo:
-                            self.proc_musica.terminate()
+                        if stop_event.is_set() or not self.activo:
+                            break
+                        proc = subprocess.Popen(cmd, **self._popen_kwargs())
+                        self.proc_musica = proc
+                    while proc.poll() is None:
+                        if stop_event.is_set() or not self.activo:
+                            self._terminar_proceso(proc)
                             break
                         time.sleep(0.05)
                 except Exception:
+                    self._terminar_proceso(proc)
                     break
 
         self.hilo_musica = threading.Thread(target=bucle, daemon=True)
@@ -207,12 +250,9 @@ class MotorAudio8Bit:
     def detener_musica(self):
         self.detener_hilo.set()
         with self.lock:
-            if self.proc_musica and self.proc_musica.poll() is None:
-                try:
-                    self.proc_musica.terminate()
-                except Exception:
-                    pass
+            proc = self.proc_musica
             self.proc_musica = None
+        self._terminar_proceso(proc)
 
     def alternar_mute(self):
         self.activo = not self.activo
@@ -225,6 +265,11 @@ class MotorAudio8Bit:
 
     def limpiar(self):
         self.detener_musica()
+        if self.hilo_musica and self.hilo_musica.is_alive():
+            self.hilo_musica.join(timeout=1.5)
+        for proc in self.procs_sfx:
+            self._terminar_proceso(proc)
+        self.procs_sfx.clear()
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
 
@@ -268,24 +313,24 @@ def dibujar_caja_rpg(stdscr, top, left, alto, ancho, attr_borde):
 # ==============================================================================
 
 TITULO_ASCII = [
-    "  ____  _   _    _    _  _______ ",
-    " / ___|| \ | |  / \  | |/ / ____|",
-    " \___ \|  \| | / _ \ | ' /|  _|  ",
-    "  ___) | |\  |/ ___ \| . \| |___ ",
-    " |____/|_| \_/_/   \_\_|\_\_____|",
+    r"  ____  _   _    _    _  _______ ",
+    r" / ___|| \ | |  / \  | |/ / ____|",
+    r" \___ \|  \| | / _ \ | ' /|  _|  ",
+    r"  ___) | |\  |/ ___ \| . \| |___ ",
+    r" |____/|_| \_/_/   \_\_|\_\_____|",
 ]
 
 SPRITE_SERPIENTE = [
-    "      .---.          ",
-    "     / o o \         ",
-    "    |   ^   |        ",
-    "     \ === /         ",
-    "      |   |   .---.  ",
-    "   .--'   '--'     \ ",
-    "  /   .-------.     |",
-    " |   /         \    |",
-    "  \  \   .---. /   / ",
-    "   '--' /     '---'  ",
+    r"      .---.          ",
+    r"     / o o \         ",
+    r"    |   ^   |        ",
+    r"     \ === /         ",
+    r"      |   |   .---.  ",
+    r"   .--'   '--'     \ ",
+    r"  /   .-------.     |",
+    r" |   /         \    |",
+    r"  \  \   .---. /   / ",
+    r"   '--' /     '---'  ",
 ]
 
 LENGUA_FRAMES = [
@@ -323,9 +368,16 @@ VELOCIDADES = [
 ]
 
 
+def _ocultar_cursor():
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+
+
 def mostrar_menu(stdscr, colores, config, audio):
     """Pantalla de título y configuración previa a la partida."""
-    curses.curs_set(0)
+    _ocultar_cursor()
     stdscr.nodelay(True)
     stdscr.timeout(90)
 
@@ -469,7 +521,7 @@ def mostrar_menu(stdscr, colores, config, audio):
 
 def jugar_partida(stdscr, colores, config, audio):
     """Ejecuta una partida de Snake con los parámetros elegidos."""
-    curses.curs_set(0)
+    _ocultar_cursor()
     stdscr.nodelay(True)
 
     audio.iniciar_musica("juego")
@@ -647,16 +699,35 @@ def pantalla_gameover(stdscr, colores, puntaje, ancho, centro_y, left):
 # PUNTO DE ENTRADA
 # ==============================================================================
 
+def _configurar_entorno_windows():
+    """Prepara la consola de Windows (UTF-8 y baja latencia de tecla ESC)."""
+    if sys.platform != "win32":
+        return
+    os.environ.setdefault("ESCDELAY", "25")
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetConsoleCP(65001)
+        kernel32.SetConsoleOutputCP(65001)
+    except Exception:
+        pass
+
+
 def main(stdscr):
     stdscr.keypad(True)
     if curses.has_colors():
         curses.start_color()
-        curses.use_default_colors()
-        curses.init_pair(1, curses.COLOR_GREEN, -1)
-        curses.init_pair(2, curses.COLOR_RED, -1)
-        curses.init_pair(3, curses.COLOR_YELLOW, -1)
-        curses.init_pair(4, curses.COLOR_CYAN, -1)
-        curses.init_pair(5, curses.COLOR_WHITE, -1)
+        bg = -1
+        try:
+            curses.use_default_colors()
+        except curses.error:
+            bg = curses.COLOR_BLACK
+        curses.init_pair(1, curses.COLOR_GREEN, bg)
+        curses.init_pair(2, curses.COLOR_RED, bg)
+        curses.init_pair(3, curses.COLOR_YELLOW, bg)
+        curses.init_pair(4, curses.COLOR_CYAN, bg)
+        curses.init_pair(5, curses.COLOR_WHITE, bg)
         colores = {
             "snake": curses.color_pair(1),
             "rojo": curses.color_pair(2),
@@ -692,4 +763,5 @@ def main(stdscr):
 
 
 if __name__ == "__main__":
+    _configurar_entorno_windows()
     curses.wrapper(main)
